@@ -45,7 +45,9 @@ lazy val root = (project in file("."))
       "com.fasterxml.jackson.core"    %  "jackson-annotations"  % "2.8.11",
       "com.fasterxml.jackson.core"    %  "jackson-core"         % "2.8.11",
       "com.fasterxml.jackson.module" %% "jackson-module-scala" % "2.8.11",
-      "com.typesafe"                  %  "config"               % "1.4.3"
+      "com.typesafe"                  %  "config"               % "1.4.3",
+      // API only (no SDK): no-op unless the host app registers an SDK or attaches an agent
+      "io.opentelemetry"              %  "opentelemetry-api"    % "1.28.0"
     )
   )
 

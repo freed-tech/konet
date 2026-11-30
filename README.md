@@ -143,6 +143,46 @@ common-client-dispatcher {
 
 Synchronous methods (`getSync`, `postSync`) run on the calling thread and do not use the pool.
 
+## Observability
+
+konet emits metrics and traces through the [OpenTelemetry](https://opentelemetry.io) **API** (no SDK dependency), so it works with any backend that accepts OpenTelemetry data. With no SDK or agent present, every call is a no-op.
+
+### Enabling it
+
+| Host app setup | What to do |
+|---|---|
+| Elastic APM Java agent (`-javaagent:elastic-apm-agent.jar`) | Nothing. The agent's OpenTelemetry bridge supplies `GlobalOpenTelemetry`, and konet's spans and metrics are sent to APM Server. Metrics honour the agent's `metrics_interval` and `disable_metrics` settings. |
+| OpenTelemetry Java agent or EDOT | Nothing. Same mechanism. |
+| Your own OpenTelemetry SDK | Either register it globally, or bind it in Guice (`bind(classOf[OpenTelemetry]).toInstance(sdk)`). `InjectorLoader` picks up the binding. |
+
+To switch it off entirely, start the JVM with `-Dkonet.telemetry.enabled=false`.
+
+Notes:
+
+- `GlobalOpenTelemetry` can only be set once. If you register your own SDK globally, do it before the first konet request.
+- Telemetry never throws into a request. If the OpenTelemetry API on the classpath is incompatible, konet disables its telemetry instead of failing calls.
+- If an agent already instruments OkHttp (the Elastic and OpenTelemetry agents do), konet does not create HTTP spans itself. It wraps each call in one `INTERNAL` span named `<client>/<operation>`, so the agent's HTTP span nests under it with the logical names attached.
+
+### Metrics
+
+Durations are in milliseconds. Attributes are low cardinality on purpose: URLs and correlation ids are never metric attributes (`konet.cid` is on spans only).
+
+| Metric | Type | Attributes | Meaning |
+|---|---|---|---|
+| `konet.client.request.duration` | Histogram (ms) | `konet.client`, `konet.operation`, `konet.outcome`, `error.type`, `http.response.status_code` | One HTTP exchange. Count gives request and error rate. |
+| `konet.client.queue.wait` | Histogram (ms) | `konet.client` | Async only. Time waiting for a free pool thread. |
+| `konet.client.requests.in_flight` | UpDownCounter | `konet.client` | Exchanges currently executing. |
+| `konet.client.request.size` / `response.size` | Histogram (bytes) | `konet.client`, `konet.operation` | Body sizes, when known. |
+| `konet.client.deserialization.failures` | Counter | `konet.client`, `konet.operation` | 2xx body could not be mapped to the expected type. |
+| `konet.executor.active` / `pool.size` / `queue.size` | Gauge | `konet.dispatcher` | Thread pool state. The queue is unbounded, so backlog appears as `queue.size`. |
+| `konet.executor.completed` | Counter | `konet.dispatcher` | Tasks completed by the pool. |
+
+`konet.outcome` is one of `success`, `api_error`, `network_error`, `deserialization_error`, `auth_failure`, `exception`.
+`error.type` is `4xx`, `5xx`, `timeout`, `timeout_connect`, `dns`, `connect`, `tls`, `io`, and so on.
+`konet.client.request.duration` covers the HTTP exchange only. JSON parsing happens afterwards, which is why deserialization failures have their own counter.
+
+Histogram bucket boundaries come from the SDK or agent. With the Elastic agent they can be tuned with `custom_metrics_histogram_boundaries`.
+
 ## Building
 
 ```

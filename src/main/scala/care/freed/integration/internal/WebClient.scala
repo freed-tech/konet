@@ -30,7 +30,8 @@ private[integration] class WebClient(logger: WebLogger, connectionParams: Connec
       .get()
       .build()
 
-    Future(executeRequest(request, simpleName, None))
+    val enqueuedAt = System.nanoTime()
+    Future(executeRequest(request, simpleName, None, Some(enqueuedAt)))
   }
 
   def getSync(simpleName: String, url: String, headerMap: Map[String, String]): NetworkResponse[String] = {
@@ -55,7 +56,8 @@ private[integration] class WebClient(logger: WebLogger, connectionParams: Connec
       .post(requestBody)
       .build()
 
-    Future(executeRequest(request, simpleName, requestData.cid))
+    val enqueuedAt = System.nanoTime()
+    Future(executeRequest(request, simpleName, requestData.cid, Some(enqueuedAt)))
   }
 
   def postSync(simpleName: String, url: String, requestData: RequestData, headerMap: Map[String, String]): NetworkResponse[String] = {
@@ -72,17 +74,24 @@ private[integration] class WebClient(logger: WebLogger, connectionParams: Connec
     executeRequest(request, simpleName, requestData.cid)
   }
 
-  private def executeRequest(request: Request, simpleName: String, cid: Option[String]): NetworkResponse[String] = {
+  /**
+   * @param enqueuedAtNanos `System.nanoTime()` at submission to the thread pool, for async calls only. Lets telemetry
+   *                        report how long the request waited for a thread.
+   */
+  private def executeRequest(request: Request, simpleName: String, cid: Option[String], enqueuedAtNanos: Option[Long] = None): NetworkResponse[String] = {
     val maybeRequestBodyString = Option(request.body()).map(requestBodyToString)
     val loggerReference = logger.logNetworkCallStart(clientName, simpleName, request.url().toString, maybeRequestBodyString, cid)
-    val maybeResponse = Try(webClient.newCall(request).execute())
-    val networkResponse = maybeResponse match {
-      case Failure(exception) =>
-        NetworkError(exception)
-      case Success(response) =>
-        val ret = processResponse(response)
-        response.close()
-        ret
+    val requestBytes = Option(request.body()).map(body => Try(body.contentLength()).getOrElse(-1L))
+    val networkResponse = Telemetry.observe(clientName, simpleName, cid, enqueuedAtNanos, requestBytes) { observation =>
+      Try(webClient.newCall(request).execute()) match {
+        case Failure(exception) =>
+          NetworkError(exception)
+        case Success(response) =>
+          observation.responseBytes = Option(response.body()).map(_.contentLength()).getOrElse(-1L)
+          val ret = processResponse(response)
+          response.close()
+          ret
+      }
     }
     logger.logNetworkCallEnd(networkResponse, loggerReference)
     networkResponse

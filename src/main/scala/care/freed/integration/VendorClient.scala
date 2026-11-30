@@ -1,7 +1,7 @@
 package care.freed.integration
 
 import care.freed.integration.data.{ApiError, AuthFailure, ConnectionParams, DeserializationError, NetworkError, NetworkResponse, NetworkSuccess, RequestData}
-import care.freed.integration.internal.{HoconExecutionContextFactory, JsonMapper, WebClient, WebClientRegistry}
+import care.freed.integration.internal.{HoconExecutionContextFactory, JsonMapper, Telemetry, WebClient, WebClientRegistry}
 
 import scala.concurrent.{ExecutionContext, Future}
 import scala.reflect.ClassTag
@@ -27,29 +27,29 @@ abstract class VendorClient {
    */
   protected final def get[T <: AnyRef: ClassTag](simpleName: String, url: String, headers: Option[Map[String, String]] = None): Future[NetworkResponse[T]] = {
     val rawResponse = webClient.get(simpleName, url, headers.getOrElse(buildHeaders))
-    rawResponse.map(tryParse[T])(executionContext)
+    rawResponse.map(tryParse[T](simpleName, _))(executionContext)
   }
 
   protected final def post[T <: AnyRef: ClassTag](simpleName: String, url: String, requestData: RequestData, headers: Option[Map[String, String]] = None): Future[NetworkResponse[T]] = {
     val rawResponse = webClient.post(simpleName, url, requestData, headers.getOrElse(buildHeaders))
-    rawResponse.map(tryParse[T])(executionContext)
+    rawResponse.map(tryParse[T](simpleName, _))(executionContext)
   }
 
   protected final def getSync[T <: AnyRef: ClassTag](simpleName: String, url: String, headers: Option[Map[String, String]] = None): NetworkResponse[T] = {
     val rawResponse = webClient.getSync(simpleName, url, headers.getOrElse(buildHeaders))
-    tryParse[T](rawResponse)
+    tryParse[T](simpleName, rawResponse)
   }
 
   protected final def postSync[T <: AnyRef: ClassTag](simpleName: String, url: String, requestData: RequestData, headers: Option[Map[String, String]] = None): NetworkResponse[T] = {
     val rawResponse = webClient.postSync(simpleName, url, requestData, headers.getOrElse(buildHeaders))
-    tryParse[T](rawResponse)
+    tryParse[T](simpleName, rawResponse)
   }
 
   private def webClient: WebClient = {
     WebClientRegistry.getOrCreateClient(clientName, webClientConfig, executionContext)
   }
 
-  private def tryParse[T <: AnyRef: ClassTag](networkResponse: NetworkResponse[String]): NetworkResponse[T] = {
+  private def tryParse[T <: AnyRef: ClassTag](simpleName: String, networkResponse: NetworkResponse[String]): NetworkResponse[T] = {
     networkResponse match {
       case NetworkSuccess(jsonData, code) =>
         try {
@@ -59,6 +59,7 @@ abstract class VendorClient {
           NetworkSuccess(deserializedObject, code)
         } catch {
           case e: Exception =>
+            Telemetry.recordDeserializationFailure(clientName, simpleName)
             DeserializationError(code, e.getMessage, jsonData)
         }
       case failure: AuthFailure => failure
