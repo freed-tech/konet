@@ -89,6 +89,14 @@ private[integration] class WebClient(logger: WebLogger, connectionParams: Connec
         case Success(response) =>
           observation.responseBytes = Option(response.body()).map(_.contentLength()).getOrElse(-1L)
           val ret = processResponse(response)
+          // The content length might be zero for chunked or compressed response, so fall back to counting bytes in body
+          if (observation.responseBytes < 0) {
+            observation.responseBytes = ret match {
+              case NetworkSuccess(body, _) => body.length.toLong
+              case ApiError(_, message) => Option(message).map(_.length.toLong).getOrElse(-1L)
+              case _ => -1L
+            }
+          }
           response.close()
           ret
       }

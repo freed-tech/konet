@@ -68,7 +68,7 @@ private[integration] object Telemetry {
       .setDescription("Wall time of one HTTP exchange (send, wait, read body). Excludes queue wait and JSON parsing.")
       .build()
 
-    val requests: LongCounter = meter.counterBuilder("konet.client.requests")
+    val requests: LongCounter = meter.counterBuilder("konet.client.request.count")
       .setUnit("{request}")
       .setDescription("Completed HTTP exchanges by outcome. Counter equivalent of the duration histogram's count.")
       .build()
