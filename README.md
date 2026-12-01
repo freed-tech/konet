@@ -170,6 +170,7 @@ Durations are in milliseconds. Attributes are low cardinality on purpose: URLs a
 | Metric | Type | Attributes | Meaning |
 |---|---|---|---|
 | `konet.client.request.duration` | Histogram (ms) | `konet.client`, `konet.operation`, `konet.outcome`, `error.type`, `http.response.status_code` | One HTTP exchange. Count gives request and error rate. |
+| `konet.client.requests` | Counter | `konet.client`, `konet.operation`, `konet.outcome`, `error.type`, `http.response.status_code` | Completed exchanges. Same attributes as the duration histogram; the simplest metric to alert on. |
 | `konet.client.queue.wait` | Histogram (ms) | `konet.client` | Async only. Time waiting for a free pool thread. |
 | `konet.client.requests.in_flight` | UpDownCounter | `konet.client` | Exchanges currently executing. |
 | `konet.client.request.size` / `response.size` | Histogram (bytes) | `konet.client`, `konet.operation` | Body sizes, when known. |
@@ -180,6 +181,20 @@ Durations are in milliseconds. Attributes are low cardinality on purpose: URLs a
 `konet.outcome` is one of `success`, `api_error`, `network_error`, `deserialization_error`, `auth_failure`, `exception`.
 `error.type` is `4xx`, `5xx`, `timeout`, `timeout_connect`, `dns`, `connect`, `tls`, `io`, and so on.
 `konet.client.request.duration` covers the HTTP exchange only. JSON parsing happens afterwards, which is why deserialization failures have their own counter.
+
+### Troubleshooting: is telemetry running?
+
+konet logs through `java.util.logging` (stderr by default, or your app logs if JUL is bridged to SLF4J). Every line starts with `[konet-telemetry]`. Telemetry starts lazily on the first konet call, so these appear after that.
+
+| Log line | Meaning |
+|---|---|
+| `initialised. source=... otel=... histogram=... noop=...` | Telemetry started. `source` says whether the bound or global OpenTelemetry was used. `apiJar` and `apiVersion` show which OpenTelemetry API jar was loaded. |
+| `noop=true` plus a warning | Nothing is attached behind the API, so nothing will be exported. |
+| `initialisation FAILED` | Telemetry is off for this JVM. The stack trace says why, often an incompatible OpenTelemetry API version. |
+| `first call recorded: ...` | The record path ran successfully for one call. |
+| `metric collection callback invoked for the first time` | The SDK or agent is reading konet's meter. If this never appears, nothing is collecting konet's metrics. |
+| `... failed (only the first 3 failures are logged)` | A recording step threw. The request itself is unaffected. |
+| `disabled via -Dkonet.telemetry.enabled=false` | The kill switch is set. |
 
 Histogram bucket boundaries come from the SDK or agent. With the Elastic agent they can be tuned with `custom_metrics_histogram_boundaries`.
 

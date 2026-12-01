@@ -8,7 +8,10 @@ import io.opentelemetry.api.{GlobalOpenTelemetry, OpenTelemetry}
 import io.opentelemetry.context.Scope
 
 import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
 import java.util.function.Consumer
+import java.util.logging.{Level, Logger}
+import scala.util.Try
 import scala.util.control.NonFatal
 
 /**
@@ -27,6 +30,14 @@ import scala.util.control.NonFatal
  */
 private[integration] object Telemetry {
   val InstrumentationName = "care.freed.konet"
+
+  // java.util.logging so konet needs no logging dependency. Goes to stderr by default, or into the app's logs if
+  // JUL is bridged to SLF4J. Every line is prefixed [konet-telemetry] so it is easy to grep.
+  private val log = Logger.getLogger("care.freed.integration.telemetry")
+  private val firstRecordLogged = new AtomicBoolean(false)
+  private val collectionLogged = new AtomicBoolean(false)
+  private val failuresLogged = new AtomicInteger(0)
+  private val MaxFailureLogs = 3
 
   /** Kill switch: -Dkonet.telemetry.enabled=false */
   private val enabled: Boolean =
@@ -55,6 +66,11 @@ private[integration] object Telemetry {
     val duration: DoubleHistogram = meter.histogramBuilder("konet.client.request.duration")
       .setUnit("ms")
       .setDescription("Wall time of one HTTP exchange (send, wait, read body). Excludes queue wait and JSON parsing.")
+      .build()
+
+    val requests: LongCounter = meter.counterBuilder("konet.client.requests")
+      .setUnit("{request}")
+      .setDescription("Completed HTTP exchanges by outcome. Counter equivalent of the duration histogram's count.")
       .build()
 
     val queueWait: DoubleHistogram = meter.histogramBuilder("konet.client.queue.wait")
@@ -98,15 +114,50 @@ private[integration] object Telemetry {
 
   private def executorCallback(read: ThreadPoolExecutor => Long): Consumer[ObservableLongMeasurement] =
     (measurement: ObservableLongMeasurement) => {
-      HoconExecutionContextFactory.executors.foreach { case (dispatcher, executor) =>
-        measurement.record(read(executor), Attributes.builder().put("konet.dispatcher", dispatcher).build())
+      safely("executor gauge callback") {
+        val pools = HoconExecutionContextFactory.executors
+        if (collectionLogged.compareAndSet(false, true)) {
+          log.info(s"[konet-telemetry] metric collection callback invoked for the first time (pools=${pools.size}). " +
+            "This means the SDK or agent is reading konet's meter.")
+        }
+        pools.foreach { case (dispatcher, executor) =>
+          measurement.record(read(executor), Attributes.builder().put("konet.dispatcher", dispatcher).build())
+        }
       }
     }
 
   // Built once. If construction fails (e.g. incompatible OTel API), telemetry is switched off for the JVM's lifetime.
   private lazy val instruments: Option[Instruments] =
-    if (!enabled) None
-    else safely(new Instruments(configured.getOrElse(GlobalOpenTelemetry.get())))
+    if (!enabled) {
+      log.info("[konet-telemetry] disabled via -Dkonet.telemetry.enabled=false")
+      None
+    } else {
+      try {
+        val (otel, source) = configured.map(o => (o, "bound-in-guice")).getOrElse((GlobalOpenTelemetry.get(), "GlobalOpenTelemetry"))
+        val created = new Instruments(otel)
+        logInitialised(otel, source, created)
+        Some(created)
+      } catch {
+        case t: Throwable if isRecoverable(t) =>
+          log.log(Level.WARNING, "[konet-telemetry] initialisation FAILED, telemetry is OFF for the life of this JVM", t)
+          None
+      }
+    }
+
+  private def logInitialised(otel: OpenTelemetry, source: String, inst: Instruments): Unit = {
+    val apiJar = Try(classOf[OpenTelemetry].getProtectionDomain.getCodeSource.getLocation.toString).getOrElse("unknown")
+    val apiVersion = Option(classOf[OpenTelemetry].getPackage).flatMap(p => Option(p.getImplementationVersion)).getOrElse("unknown")
+    // Classes inside io.opentelemetry.api.* are the API's own no-op implementations: nothing is attached behind them.
+    val noop = inst.duration.getClass.getName.startsWith("io.opentelemetry.api.")
+    log.info(s"[konet-telemetry] initialised. source=$source apiVersion=$apiVersion apiJar=$apiJar " +
+      s"otel=${otel.getClass.getName} meterProvider=${otel.getMeterProvider.getClass.getName} " +
+      s"tracer=${inst.tracer.getClass.getName} histogram=${inst.duration.getClass.getName} " +
+      s"counter=${inst.requests.getClass.getName} noop=$noop")
+    if (noop) {
+      log.warning("[konet-telemetry] instruments are the API's no-op implementations. No SDK or agent bridge is attached " +
+        "to this OpenTelemetry instance, so metrics will not be exported.")
+    }
+  }
 
   private final case class Started(span: Span, scope: Scope, startNanos: Long, client: String, operation: String)
 
@@ -126,18 +177,18 @@ private[integration] object Telemetry {
               requestBytes: Option[Long])
              (exchange: Observation => NetworkResponse[String]): NetworkResponse[String] = {
     val observation = new Observation
-    val started = safely(instruments.flatMap(start(_, clientName, simpleName, cid, enqueuedAtNanos, requestBytes))).flatten
+    val started = safely("start span and metrics")(instruments.flatMap(start(_, clientName, simpleName, cid, enqueuedAtNanos, requestBytes))).flatten
     var result: NetworkResponse[String] = null
     try {
       result = exchange(observation)
       result
     } finally {
-      started.foreach(s => safely(finish(s, observation, result)))
+      started.foreach(s => safely("finish span and metrics")(finish(s, observation, result)))
     }
   }
 
   def recordDeserializationFailure(clientName: String, simpleName: String): Unit = {
-    safely {
+    safely("record deserialization failure") {
       instruments.foreach(_.deserializationFailures.add(1, operationAttributes(clientName, simpleName)))
     }
   }
@@ -174,7 +225,15 @@ private[integration] object Telemetry {
           .put("konet.outcome", outcome)
         errorType.foreach(e => attrs.put("error.type", e))
         statusCode.foreach(c => attrs.put("http.response.status_code", c.toLong))
-        inst.duration.record(nanosToMillis(System.nanoTime() - s.startNanos), attrs.build())
+        val metricAttributes = attrs.build()
+        val elapsedMs = nanosToMillis(System.nanoTime() - s.startNanos)
+        inst.duration.record(elapsedMs, metricAttributes)
+        inst.requests.add(1, metricAttributes)
+
+        if (firstRecordLogged.compareAndSet(false, true)) {
+          log.info(s"[konet-telemetry] first call recorded: client=${s.client} operation=${s.operation} " +
+            f"outcome=$outcome durationMs=$elapsedMs%.1f")
+        }
 
         if (observation.responseBytes >= 0) {
           inst.responseSize.record(observation.responseBytes, operationAttributes(s.client, s.operation))
@@ -187,9 +246,9 @@ private[integration] object Telemetry {
         }
       }
     } finally {
-      safely(instruments.foreach(_.inFlight.add(-1, clientAttributes(s.client))))
-      safely(s.scope.close())
-      safely(s.span.end())
+      safely("decrement in-flight")(instruments.foreach(_.inFlight.add(-1, clientAttributes(s.client))))
+      safely("close scope")(s.scope.close())
+      safely("end span")(s.span.end())
     }
   }
 
@@ -221,11 +280,18 @@ private[integration] object Telemetry {
 
   private def nanosToMillis(nanos: Long): Double = nanos / 1e6
 
-  private def safely[A](f: => A): Option[A] = {
+  private def isRecoverable(t: Throwable): Boolean = NonFatal(t) || t.isInstanceOf[LinkageError]
+
+  /** Runs `f`, never throws. The first few failures are logged with a stack trace, then they are suppressed. */
+  private def safely[A](what: String)(f: => A): Option[A] = {
     try {
       Some(f)
     } catch {
-      case t: Throwable if NonFatal(t) || t.isInstanceOf[LinkageError] => None
+      case t: Throwable if isRecoverable(t) =>
+        if (failuresLogged.incrementAndGet() <= MaxFailureLogs) {
+          log.log(Level.WARNING, s"[konet-telemetry] $what failed (only the first $MaxFailureLogs failures are logged)", t)
+        }
+        None
     }
   }
 }

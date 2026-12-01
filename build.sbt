@@ -1,6 +1,6 @@
 ThisBuild / scalaVersion := "2.12.10"
 ThisBuild / organization := "com.github.freed-tech"
-ThisBuild / version      := "1.2.0"
+ThisBuild / version      := "1.3.0-SNAPSHOT"
 
 packageOptions in (Compile, packageBin) += Package.ManifestAttributes(
   "Implementation-Title"     -> "konet",
