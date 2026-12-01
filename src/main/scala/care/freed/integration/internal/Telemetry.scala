@@ -33,7 +33,7 @@ private[integration] object Telemetry {
 
   // java.util.logging so konet needs no logging dependency. Goes to stderr by default, or into the app's logs if
   // JUL is bridged to SLF4J. Every line is prefixed [konet-telemetry] so it is easy to grep.
-  private val log = Logger.getLogger("care.freed.integration.telemetry")
+  private val log = System.out
   private val firstRecordLogged = new AtomicBoolean(false)
   private val collectionLogged = new AtomicBoolean(false)
   private val failuresLogged = new AtomicInteger(0)
@@ -117,7 +117,7 @@ private[integration] object Telemetry {
       safely("executor gauge callback") {
         val pools = HoconExecutionContextFactory.executors
         if (collectionLogged.compareAndSet(false, true)) {
-          log.info(s"[konet-telemetry] metric collection callback invoked for the first time (pools=${pools.size}). " +
+          log.print(s"[konet-telemetry] metric collection callback invoked for the first time (pools=${pools.size}). " +
             "This means the SDK or agent is reading konet's meter.")
         }
         pools.foreach { case (dispatcher, executor) =>
@@ -129,7 +129,7 @@ private[integration] object Telemetry {
   // Built once. If construction fails (e.g. incompatible OTel API), telemetry is switched off for the JVM's lifetime.
   private lazy val instruments: Option[Instruments] =
     if (!enabled) {
-      log.info("[konet-telemetry] disabled via -Dkonet.telemetry.enabled=false")
+      log.print("[konet-telemetry] disabled via -Dkonet.telemetry.enabled=false")
       None
     } else {
       try {
@@ -139,7 +139,7 @@ private[integration] object Telemetry {
         Some(created)
       } catch {
         case t: Throwable if isRecoverable(t) =>
-          log.log(Level.WARNING, "[konet-telemetry] initialisation FAILED, telemetry is OFF for the life of this JVM", t)
+          log.print(Level.WARNING, "[konet-telemetry] initialisation FAILED, telemetry is OFF for the life of this JVM", t)
           None
       }
     }
@@ -149,12 +149,12 @@ private[integration] object Telemetry {
     val apiVersion = Option(classOf[OpenTelemetry].getPackage).flatMap(p => Option(p.getImplementationVersion)).getOrElse("unknown")
     // Classes inside io.opentelemetry.api.* are the API's own no-op implementations: nothing is attached behind them.
     val noop = inst.duration.getClass.getName.startsWith("io.opentelemetry.api.")
-    log.info(s"[konet-telemetry] initialised. source=$source apiVersion=$apiVersion apiJar=$apiJar " +
+    log.print(s"[konet-telemetry] initialised. source=$source apiVersion=$apiVersion apiJar=$apiJar " +
       s"otel=${otel.getClass.getName} meterProvider=${otel.getMeterProvider.getClass.getName} " +
       s"tracer=${inst.tracer.getClass.getName} histogram=${inst.duration.getClass.getName} " +
       s"counter=${inst.requests.getClass.getName} noop=$noop")
     if (noop) {
-      log.warning("[konet-telemetry] instruments are the API's no-op implementations. No SDK or agent bridge is attached " +
+      log.print("[konet-telemetry] instruments are the API's no-op implementations. No SDK or agent bridge is attached " +
         "to this OpenTelemetry instance, so metrics will not be exported.")
     }
   }
@@ -231,7 +231,7 @@ private[integration] object Telemetry {
         inst.requests.add(1, metricAttributes)
 
         if (firstRecordLogged.compareAndSet(false, true)) {
-          log.info(s"[konet-telemetry] first call recorded: client=${s.client} operation=${s.operation} " +
+          log.print(s"[konet-telemetry] first call recorded: client=${s.client} operation=${s.operation} " +
             f"outcome=$outcome durationMs=$elapsedMs%.1f")
         }
 
@@ -289,7 +289,7 @@ private[integration] object Telemetry {
     } catch {
       case t: Throwable if isRecoverable(t) =>
         if (failuresLogged.incrementAndGet() <= MaxFailureLogs) {
-          log.log(Level.WARNING, s"[konet-telemetry] $what failed (only the first $MaxFailureLogs failures are logged)", t)
+          log.print(Level.WARNING, s"[konet-telemetry] $what failed (only the first $MaxFailureLogs failures are logged)", t)
         }
         None
     }
