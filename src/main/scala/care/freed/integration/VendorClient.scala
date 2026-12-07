@@ -35,6 +35,11 @@ abstract class VendorClient {
     rawResponse.map(tryParse[T](simpleName, _))(executionContext)
   }
 
+  protected final def patch[T <: AnyRef: ClassTag](simpleName: String, url: String, requestData: RequestData, headers: Option[Map[String, String]] = None): Future[NetworkResponse[T]] = {
+    val rawResponse = webClient.patch(simpleName, url, requestData, headers.getOrElse(buildHeaders))
+    rawResponse.map(tryParse[T](simpleName, _))(executionContext)
+  }
+
   protected final def getSync[T <: AnyRef: ClassTag](simpleName: String, url: String, headers: Option[Map[String, String]] = None): NetworkResponse[T] = {
     val rawResponse = webClient.getSync(simpleName, url, headers.getOrElse(buildHeaders))
     tryParse[T](simpleName, rawResponse)
@@ -42,6 +47,11 @@ abstract class VendorClient {
 
   protected final def postSync[T <: AnyRef: ClassTag](simpleName: String, url: String, requestData: RequestData, headers: Option[Map[String, String]] = None): NetworkResponse[T] = {
     val rawResponse = webClient.postSync(simpleName, url, requestData, headers.getOrElse(buildHeaders))
+    tryParse[T](simpleName, rawResponse)
+  }
+
+  protected final def patchSync[T <: AnyRef: ClassTag](simpleName: String, url: String, requestData: RequestData, headers: Option[Map[String, String]] = None): NetworkResponse[T] = {
+    val rawResponse = webClient.patchSync(simpleName, url, requestData, headers.getOrElse(buildHeaders))
     tryParse[T](simpleName, rawResponse)
   }
 
