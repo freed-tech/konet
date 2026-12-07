@@ -74,6 +74,35 @@ private[integration] class WebClient(logger: WebLogger, connectionParams: Connec
     executeRequest(request, simpleName, requestData.cid)
   }
 
+  def patch(simpleName: String, url: String, requestData: RequestData, headerMap: Map[String, String]): Future[NetworkResponse[String]] = {
+    val headers = Headers.of(headerMap.asJava)
+
+    val requestBodyString = requestData.toJson
+    val requestBody = RequestBody.create(JSON, requestBodyString)
+    val request = new Request.Builder()
+      .url(url)
+      .headers(headers)
+      .patch(requestBody)
+      .build()
+
+    val enqueuedAt = System.nanoTime()
+    Future(executeRequest(request, simpleName, requestData.cid, Some(enqueuedAt)))
+  }
+
+  def patchSync(simpleName: String, url: String, requestData: RequestData, headerMap: Map[String, String]): NetworkResponse[String] = {
+    val headers = Headers.of(headerMap.asJava)
+
+    val requestBodyString = requestData.toJson
+    val requestBody = RequestBody.create(JSON, requestBodyString)
+    val request = new Request.Builder()
+      .url(url)
+      .headers(headers)
+      .patch(requestBody)
+      .build()
+
+    executeRequest(request, simpleName, requestData.cid)
+  }
+
   /**
    * @param enqueuedAtNanos `System.nanoTime()` at submission to the thread pool, for async calls only. Lets telemetry
    *                        report how long the request waited for a thread.
